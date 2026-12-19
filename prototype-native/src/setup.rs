@@ -205,6 +205,7 @@ pub fn act(a: &AppWindow, store: &Rc<RefCell<Store>>, r: &Refresh, act: &str) ->
         "tour" => start_tour(a),
         "updates" => check_updates(a, true),
         "mictest" => mic_test(a, store, r),
+        "voicetest" => voice_test(store, r),
         _ => return false,
     }
     true
@@ -617,6 +618,72 @@ fn mic_record(ff: &std::path::Path, dev: String, mics: Vec<(String, String)>, de
     match max {
         Some(db) => Ok(db),
         None => Err(t.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("couldn't open the microphone").to_string()),
+    }
+}
+
+// ---------- Echo Clip It test (Settings > Capture Hotkeys > Voice, 18 Dec 2026) ----------
+const V_PREP: &str = "Preparing speech recognition (the first time it downloads ~45 MB)…";
+const V_LISTEN: &str = "Listening… say \"Echo clip it\" or \"Echo clip that\"";
+
+/// the "Test voice" button: prepares the model if needed, listens 5 s and shows what Echo heard - saves no clip.
+/// Works with the mic muted or off in clips too: Echo Clip It listens to the raw mic with its own capture.
+fn voice_test(store: &Rc<RefCell<Store>>, r: &Refresh) {
+    let cur = store.borrow().voice_test.clone();
+    if cur == V_PREP || cur == V_LISTEN {
+        return; // already running (a double click)
+    }
+    store.borrow_mut().voice_test = V_PREP.into();
+    r();
+    let mic = store.borrow().s("mic_device");
+    std::thread::spawn(move || {
+        let res = voice_test_run(&mic);
+        let _ = slint::invoke_from_event_loop(move || voice_done(res));
+    });
+}
+
+/// worker: whisper + tiny.en-q8_0 (downloaded the first time), then up to 5 s to hear one phrase. `mic` is the
+/// microphone picked in Settings ("" = system default), the same one the recorder would use.
+fn voice_test_run(mic: &str) -> Result<String, String> {
+    if !echo_core::recorder::voice_ready() {
+        echo_core::recorder::voice_prepare()?;
+    }
+    if !echo_core::voicecmd::test_start(5, mic) {
+        return Err("speech recognition isn't ready".into());
+    }
+    let _ = slint::invoke_from_event_loop(voice_listening);
+    let t0 = std::time::Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(60));
+        if let Some(res) = echo_core::voicecmd::test_take() {
+            return res;
+        }
+        if t0.elapsed() > Duration::from_secs(15) {
+            echo_core::voicecmd::test_cancel();
+            return Err("speech recognition took too long".into());
+        }
+    }
+}
+
+/// on the UI thread: the model is here, now listening
+fn voice_listening() {
+    let Some(store) = STORE.with(|s| s.borrow().clone()) else { return };
+    store.borrow_mut().voice_test = V_LISTEN.into();
+    if let Some(r) = REFRESH.with(|x| x.borrow().clone()) {
+        r();
+    }
+}
+
+/// the test's answer on the UI thread
+fn voice_done(res: Result<String, String>) {
+    let Some(store) = STORE.with(|s| s.borrow().clone()) else { return };
+    store.borrow_mut().voice_test = match res {
+        Ok(text) if text.trim().is_empty() => "× Heard nothing - is the mic muted, or too quiet?".to_string(),
+        Ok(text) if echo_core::voicecmd::is_clip_command(&text) => format!("✓ Heard \"{}\" - Echo Clip It works.", text.trim()),
+        Ok(text) => format!("× Heard \"{}\" - not the command. Try \"Echo clip it\".", text.trim()),
+        Err(e) => format!("× Couldn't test Echo Clip It: {}", e.chars().take(140).collect::<String>()),
+    };
+    if let Some(r) = REFRESH.with(|x| x.borrow().clone()) {
+        r();
     }
 }
 

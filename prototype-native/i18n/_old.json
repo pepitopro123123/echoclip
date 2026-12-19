@@ -126,5 +126,6 @@
  "Allow Echo on Discord's page in your browser. Echo signs in by itself as soon as you're done.",
  "Log sent - copy the link from your browser's address bar and paste it into Discord",
  "Your microphone",
- "Your voice goes on its own track, so you can turn it down or off later in the editor."
+ "Your voice goes on its own track, so you can turn it down or off later in the editor.",
+ "Rust isn't installed on this PC"
 ]

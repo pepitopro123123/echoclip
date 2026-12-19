@@ -55,6 +55,68 @@ pub fn may_elevate(elevated: bool, held_back: bool) -> bool {
     !elevated && held_back
 }
 
+/// 18 Dec 2026: what `auto_elevate` did when a game that runs as administrator was seen in front.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Auto {
+    /// a new Echo with admin rights was started; this copy is quitting
+    Started,
+    /// Windows asked and the user said no (or it failed) - not asked again for that game process
+    Declined,
+    /// a standard Windows account: UAC would start another account's Echo, so nothing was tried
+    NotAdmin,
+    /// nothing to do (already elevated, already leaving, or already declined for this game)
+    Idle,
+}
+
+/// 18 Dec 2026: the command line of the Echo an automatic restart starts: in the tray (so the game stays in front)
+/// and waiting for this copy to quit.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn lift_args(pid: u32) -> String {
+    format!("--to-tray --wait-pid {pid}")
+}
+
+/// 18 Dec 2026: should a game that runs as administrator make Echo restart itself with admin rights?
+/// Only when Echo isn't elevated yet, this Windows account is an administrator UAC holds back, we aren't already
+/// leaving, and the user hasn't declined that same game process.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn auto_allowed(elevated: bool, held_back: bool, leaving: bool, declined_pid: Option<u32>, pid: u32) -> bool {
+    !elevated && held_back && !leaving && declined_pid != Some(pid)
+}
+
+/// 18 Dec 2026: a game that runs as administrator hides its keys from Echo. Restart Echo with admin rights (Windows
+/// asks once); the new copy starts in the tray and waits for this one (--to-tray --wait-pid). This copy then quits.
+/// Nothing is saved to settings: the next normal launch runs as usual. A declined prompt is remembered for that game
+/// process until Echo restarts, so the watch loop doesn't ask every few seconds.
+#[cfg(windows)]
+pub fn auto_elevate(game: &str, pid: u32) -> Auto {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use echo_core::recorder::log_line;
+    use echo_core::winutil::{admin_held_back, echo_elevated, run_elevated_shown};
+    static LEAVING: AtomicBool = AtomicBool::new(false);
+    static DECLINED: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+    let elevated = echo_elevated();
+    let leaving = LEAVING.load(Ordering::Relaxed);
+    let declined = *DECLINED.lock().unwrap_or_else(|e| e.into_inner());
+    if elevated || leaving || declined == Some(pid) {
+        return Auto::Idle;
+    }
+    if !auto_allowed(elevated, admin_held_back(), leaving, declined, pid) {
+        return Auto::NotAdmin;
+    }
+    let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().to_string();
+    if run_elevated_shown(&exe, &lift_args(std::process::id())).is_some() {
+        LEAVING.store(true, Ordering::Relaxed);
+        log_line(&format!("admin: {game} runs as administrator - started Echo again as administrator, this copy quits"));
+        let _ = slint::invoke_from_event_loop(crate::rec_core::quit);
+        Auto::Started
+    } else {
+        *DECLINED.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
+        log_line(&format!("admin: {game} runs as administrator - Windows didn't allow the restart (prompt declined?)"));
+        Auto::Declined
+    }
+}
+
 /// At start: a copy started by "Run as administrator" waits until the old one has quit (15 s at most), so it gets the
 /// single-instance lock instead of showing the old window and quitting.
 #[cfg(windows)]
@@ -138,6 +200,17 @@ mod tests {
         assert!(!may_elevate(false, false), "a standard user: another account's Echo");
         assert!(may_elevate(false, true), "an administrator UAC holds back");
         assert!(!may_elevate(true, false), "already elevated");
+    }
+
+    #[test]
+    fn auto_elevate_only_restarts_when_needed_and_not_declined() {
+        assert!(auto_allowed(false, true, false, None, 100), "normal case: admin held back, first time");
+        assert!(!auto_allowed(true, true, false, None, 100), "already elevated");
+        assert!(!auto_allowed(false, false, false, None, 100), "standard user: another account's Echo");
+        assert!(!auto_allowed(false, true, true, None, 100), "already leaving");
+        assert!(!auto_allowed(false, true, false, Some(100), 100), "the user declined this game");
+        assert!(auto_allowed(false, true, false, Some(100), 200), "another game asks on its own");
+        assert_eq!(lift_args(4242), "--to-tray --wait-pid 4242");
     }
 
     #[test]

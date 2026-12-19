@@ -861,18 +861,23 @@ mod shrink_tmp_tests {
     #[test]
     fn ff_path_escapes_an_apostrophe() {
         use std::process::Command;
-        let d = std::env::temp_dir().join(format!("echo-ffpath-{}", std::process::id())).join("c:x O'Brien");
+        // 18 Dec 2026: Windows reads "c:x O'Brien" as a drive-relative path (C: + x O'Brien): join() replaced the temp
+        // folder, the files landed in the crate folder and remove_dir_all(parent) wiped it. On Windows the temp path
+        // already has a colon (C:\...); elsewhere the folder can keep the colon in its name.
+        let root = std::env::temp_dir().join(format!("echo-ffpath-{}", std::process::id()));
+        let d = root.join(if cfg!(windows) { "x O'Brien" } else { "c:x O'Brien" });
         let _ = std::fs::create_dir_all(&d);
         let wm = d.join("wm.png");
         let made = Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=32x32:r=2", "-frames:v", "3", "-plays", "0", "-f", "apng"]).arg(&wm)
             .output().is_ok_and(|o| o.status.success());
         if !made {
             eprintln!("no ffmpeg here - skipped");
+            let _ = std::fs::remove_dir_all(&root);
             return;
         }
         let graph = format!("color=black:s=64x64:d=1[v];movie='{}':f=apng[l];[v][l]overlay", crate::recorder::ff_path(&wm));
         let o = Command::new("ffmpeg").args(["-v", "error", "-filter_complex", &graph, "-frames:v", "1", "-f", "null", "-"]).output().unwrap();
-        let _ = std::fs::remove_dir_all(d.parent().unwrap());
+        let _ = std::fs::remove_dir_all(&root);
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         assert_eq!(crate::recorder::ff_path(Path::new("C:\\Users\\x.png")), "C\\:/Users/x.png", "the drive colon as before");
     }

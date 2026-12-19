@@ -92,6 +92,9 @@ pub struct Settings {
     pub start_with_windows: bool,
     /// Windows: Echo runs as administrator, so its keys reach games that do (adminrun.rs)
     pub run_as_admin: bool,
+    /// Windows: when a game runs as administrator and Echo doesn't, Echo restarts itself with admin rights
+    /// (one Windows prompt, starts in the tray) - adminrun.rs, 18 Dec 2026
+    pub auto_elevate: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
     /// Discord status "Playing Echo / Clipping <game>" (discord.rs)
@@ -110,6 +113,9 @@ pub struct Settings {
     pub game_folders: bool,
     /// speech model for auto captions: "base" (fast, ~150 MB) or "small" (more accurate, ~470 MB)
     pub caption_model: String,
+    /// "Echo Clip It" (18 Dec 2026): saying "Echo clip it" / "Echo clip that" in the mic saves a clip like a key
+    /// (voicecmd.rs)
+    pub voice_clip: bool,
     /// screenshot hotkey ("" = off)
     pub screenshot_key: String,
     /// hotkey that drops a bookmark into the buffer ("" = off)
@@ -336,6 +342,7 @@ impl Default for Settings {
             max_storage_gb: 0,
             start_with_windows: false,
             run_as_admin: false,
+            auto_elevate: true,
             start_minimized: false,
             close_to_tray: true,
             discord_presence: true,
@@ -347,6 +354,7 @@ impl Default for Settings {
             name_by_game: true,
             game_folders: true,
             caption_model: "base".into(),
+            voice_clip: false,
             // Linux: Shift+F10 opens context menus in GTK/KDE apps and clashed with the developer's screenshot tool
             screenshot_key: if cfg!(target_os = "linux") { "Alt+F12" } else { "Shift+F10" }.into(),
             shot_key_v: 1,

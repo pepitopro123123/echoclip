@@ -5,7 +5,7 @@ fn store(name: &str) -> Store {
     let file = std::env::temp_dir().join(format!("echo-sharekey-test-{}-{name}.json", std::process::id()));
     let _ = std::fs::remove_file(&file);
     let Value::Object(v) = defaults() else { panic!() };
-    Store { file, v, found: false, listening: String::new(), sec: "hotkeys".into(), query: String::new(), games: vec![], usage: vec![], total: 0, monitors: vec![], mics: vec![], mic_test: String::new(), mic_default: String::new(), outs: Default::default() }
+    Store { file, v, found: false, listening: String::new(), sec: "hotkeys".into(), query: String::new(), games: vec![], usage: vec![], total: 0, monitors: vec![], mics: vec![], mic_test: String::new(), voice_test: String::new(), mic_default: String::new(), outs: Default::default() }
 }
 
 /// 11 Dec 2026: a clip key and the Screenshot / Record key share a key (keyshare.rs); two clip keys still swap

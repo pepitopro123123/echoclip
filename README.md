@@ -12,6 +12,8 @@ Website and downloads: **https://echoclip.link**
 - **GPU recording**: records with your graphics card's encoder (NVIDIA, AMD or Intel), so games keep running smoothly. On Linux it uses gpu-screen-recorder and works on Wayland.
 - **Share links**: share a link that plays inside Discord (Echo Cloud, 5 GB free), or copy a clip straight into a chat, automatically shrunk to Discord's upload limit.
 - **Auto-clips**: off until you switch them on. Counter-Strike 2, Dota 2, Rocket League, Minecraft (Java), Steam achievements, RuneScape: Dragonwilds, War Thunder, Rust, PUBG: Battlegrounds, Fortnite, Rainbow Six Siege and Steam timeline markers save a clip by themselves on kills, goals and other big moments. Echo uses what the game reports itself and never reads its memory or screen.
+- **Echo Clip It**: say "Echo clip it" or "Echo clip that" in your mic and Echo saves a clip, like pressing your clip key - handy in VR or when every key is taken. Off until you switch it on; the small speech model (~45 MB) is downloaded the first time.
+- **Admin games on Windows**: a game that runs as administrator hides its keys from other apps. Echo restarts itself with admin rights when needed (Windows asks once) and stays in the tray, so your clip keys keep working.
 - **Editor built in**: trim, add text and captions, combine clips into a montage, make GIFs.
 - **Profile and Community, if you want them**: a public profile page with the clips you pin and your own look, and a [Community page](https://echoclip.link/clips) with follows and comments. Nothing is public until you choose it for a clip.
 - **Your storage**: back up to Echo Cloud, Google Drive, MEGA, pCloud, Filen, your own WebDAV / SFTP / S3 server or a NAS.
@@ -73,7 +75,7 @@ Echo is free software: you can redistribute it and/or modify it under the terms 
 
 Copyright (C) 2026 Resister0 ([@Resister0](https://github.com/Resister0)).
 
-Echo uses or downloads these tools, each under its own licence: [FFmpeg](https://ffmpeg.org) (GPL), [rclone](https://rclone.org) (MIT), [gpu-screen-recorder](https://git.dec05eba.com/gpu-screen-recorder/about/) (GPL-3.0, Linux), [whisper.cpp](https://github.com/ggerganov/whisper.cpp) (MIT, auto captions), [RNNoise](https://github.com/xiph/rnnoise) (BSD, noise removal), [Slint](https://slint.dev) (GPL-3.0), [mpv](https://mpv.io) (GPL).
+Echo uses or downloads these tools, each under its own licence: [FFmpeg](https://ffmpeg.org) (GPL), [rclone](https://rclone.org) (MIT), [gpu-screen-recorder](https://git.dec05eba.com/gpu-screen-recorder/about/) (GPL-3.0, Linux), [whisper.cpp](https://github.com/ggerganov/whisper.cpp) (MIT, auto captions and Echo Clip It), [RNNoise](https://github.com/xiph/rnnoise) (BSD, noise removal), [Slint](https://slint.dev) (GPL-3.0), [mpv](https://mpv.io) (GPL).
 
 ## Contact
 

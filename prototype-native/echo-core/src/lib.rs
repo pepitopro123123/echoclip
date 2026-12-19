@@ -50,6 +50,8 @@ pub mod logprivacy; // Send log leaves out the home folder and the account name 
 pub mod storagecap; // which clips make room under the Storage limit (never favourites) and the report for the app
 #[path = "../../../src-tauri/src/loudness.rs"]
 pub mod loudness; // how loud the mic is (the "When you shout" auto-clip)
+#[path = "../../../src-tauri/src/voicecmd.rs"]
+pub mod voicecmd; // "Echo Clip It": saying "Echo clip it" in the mic saves a clip (18 Dec 2026)
 #[path = "../../../src-tauri/src/notifystate.rs"]
 pub mod notifystate; // may the "Clip saved" popup show (not over exclusive fullscreen games)
 #[cfg(target_os = "linux")]
