@@ -130,6 +130,7 @@ fn whisper_model(name: &str) -> Result<PathBuf, String> {
         "tiny.en" => "tiny.en",
         "tiny.en-q8_0" => "tiny.en-q8_0",
         "base.en" => "base.en",
+        "base-q8_0" => "base-q8_0",
         _ => "base",
     };
     let dir = whisper_dir().join("models");
@@ -142,6 +143,7 @@ fn whisper_model(name: &str) -> Result<PathBuf, String> {
             "tiny.en" => "sha1:c78c86eb1a8faa21b369bcd33207cc90d64ae9df",
             "tiny.en-q8_0" => "sha256:5bc2b3860aa151a4c6e7bb095e1fcce7cf12c7b020ca08dcec0c6d018bb7dd94",
             "base.en" => "sha1:137c40403d78fd54d454da0f9bd998f78703390c",
+            "base-q8_0" => "sha256:c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9",
             _ => "sha1:465707469ff3a37a2b9b8d8f89f2f99de7299dac",
         };
         download_checked(&format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{name}.bin"), &f, want)
@@ -182,6 +184,7 @@ pub fn captions_ready(model: &str) -> bool {
         "tiny.en" => "tiny.en",
         "tiny.en-q8_0" => "tiny.en-q8_0",
         "base.en" => "base.en",
+        "base-q8_0" => "base-q8_0",
         _ => "base",
     };
     #[cfg(not(windows))]
@@ -193,14 +196,29 @@ pub fn captions_ready(model: &str) -> bool {
 }
 
 // ---------- Echo Clip It: "Echo clip it" / "Echo clip that" (voicecmd.rs, 18 Dec 2026) ----------
+// 19 Dec 2026: every UI language gets its own phrase and speech language. English keeps tiny.en-q8_0 (~45 MB, fast);
+// the other 20 languages use the multilingual base-q8_0 (~82 MB) with -l <code>, still about 2 s per short phrase.
 
-/// Echo Clip It's model: tiny.en compressed to 8 bits (q8_0, ~44 MB instead of ~78 MB and about a fifth less CPU),
-/// English only, fast enough to check short commands while you play. It runs at below-normal priority on at most
-/// two threads, so a game never waits for it.
-const VOICE_MODEL: &str = "tiny.en-q8_0";
+/// Echo Clip It's speech language: one of Echo's 20 non-English UI codes, or "en" (also for anything unknown -
+/// the English command keeps working in every language).
+pub fn voice_lang(lang: &str) -> &'static str {
+    match lang {
+        "cs" => "cs", "da" => "da", "de" => "de", "es" => "es", "fo" => "fo", "fr" => "fr", "hu" => "hu",
+        "it" => "it", "ja" => "ja", "lt" => "lt", "lv" => "lv", "nl" => "nl", "no" => "no", "pl" => "pl",
+        "pt" => "pt", "ru" => "ru", "sv" => "sv", "tr" => "tr", "uk" => "uk", "vi" => "vi",
+        _ => "en",
+    }
+}
 
-/// Echo Clip It: the speech tool and its small English model are both here (nothing to download).
-pub fn voice_ready() -> bool {
+/// Echo Clip It's model for that language: tiny.en-q8_0 for English (compressed to 8 bits, ~44 MB instead of ~78 MB
+/// and about a fifth less CPU), base-q8_0 for the other languages (multilingual, ~82 MB). It runs at below-normal
+/// priority on at most two threads, so a game never waits for it.
+pub fn voice_model(lang: &str) -> &'static str {
+    if voice_lang(lang) == "en" { "tiny.en-q8_0" } else { "base-q8_0" }
+}
+
+/// Echo Clip It: the speech tool and the model for `lang` are both here (nothing to download).
+pub fn voice_ready(lang: &str) -> bool {
     let tool = if let Ok(p) = std::env::var("CLIPPER_WHISPER_CLI") {
         PathBuf::from(p).is_file()
     } else {
@@ -212,29 +230,32 @@ pub fn voice_ready() -> bool {
     let model = if let Ok(p) = std::env::var("CLIPPER_WHISPER_MODEL") {
         PathBuf::from(p).is_file()
     } else {
-        whisper_dir().join("models").join(format!("ggml-{VOICE_MODEL}.bin")).is_file()
+        let name = voice_model(lang);
+        whisper_dir().join("models").join(format!("ggml-{name}.bin")).is_file()
     };
     tool && model
 }
 
-/// Echo Clip It: downloads whisper.cpp and the small English model the first time the switch is turned on (or the
+/// Echo Clip It: downloads whisper.cpp and the model for `lang` the first time the switch is turned on (or the
 /// test button is used). One download at a time, even if the test and the switch ask together.
-pub fn voice_prepare() -> Result<(), String> {
+pub fn voice_prepare(lang: &str) -> Result<(), String> {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     whisper_cli()?;
-    whisper_model(VOICE_MODEL)?;
+    whisper_model(voice_model(lang))?;
     Ok(())
 }
 
-/// Echo Clip It: what was said in one short utterance (16 kHz mono), in English. The text is never logged: only the
-/// command matcher (voicecmd.rs) reads it. Temporary files carry this process' id so two Echos don't clash.
-pub fn voice_hear(pcm: &[i16]) -> Result<String, String> {
-    if !voice_ready() {
+/// Echo Clip It: what was said in one short utterance (16 kHz mono), heard as `lang` (English with tiny.en-q8_0,
+/// the other languages with the multilingual base-q8_0). The text is never logged: only the command matcher
+/// (voicecmd.rs) reads it. Temporary files carry this process' id so two Echos don't clash.
+pub fn voice_hear(pcm: &[i16], lang: &str) -> Result<String, String> {
+    let lang = voice_lang(lang);
+    if !voice_ready(lang) {
         return Err("speech recognition isn't ready yet".into());
     }
     let cli = whisper_cli()?;
-    let model = whisper_model(VOICE_MODEL)?;
+    let model = whisper_model(voice_model(lang))?;
     ensure_vc_runtime()?;
     let mut pcm = pcm.to_vec();
     pcm.resize(pcm.len().max(24000), 0); // whisper wants at least about 1.5 s
@@ -253,7 +274,7 @@ pub fn voice_hear(pcm: &[i16]) -> Result<String, String> {
     let run = cmd
         .current_dir(cli.parent().unwrap_or(Path::new(".")))
         .args(["-m"]).arg(&model).args(["-f"]).arg(&wav)
-        .args(["-l", "en", "-ml", "1", "-sow", "-sns", "-mc", "0", "-oj", "-t", &threads, "-of"]).arg(&base)
+        .args(["-l", lang, "-ml", "1", "-sow", "-sns", "-mc", "0", "-oj", "-t", &threads, "-of"]).arg(&base)
         .stdout(Stdio::piped()).stderr(Stdio::piped()).output();
     let _ = fs::remove_file(&wav);
     let result = match run {

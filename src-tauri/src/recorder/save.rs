@@ -24,10 +24,12 @@ pub(super) fn ffmpeg_save() -> Command {
 /// ffmpeg has to look at to find the same first PTS (first_look), and how many video frames the piece holds.
 /// The concat demuxer otherwise steps from segment to segment by the LONGEST stream (audio runs a few ms
 /// past the video), which left a one-frame hole in the video at every 2 s segment join = clips looked choppy.
+/// Read one 188-byte packet at a time: a segment whose picture stalled grew to gigabytes of sound alone (19 Dec 2026),
+/// and loading that into memory once per save took minutes and gigabytes of RAM.
 fn ts_video_timing(path: &std::path::Path) -> Option<(f64, f64, usize, usize)> {
-    let d = std::fs::read(path).ok()?;
-    // an AV1 piece is Matroska inside (capture.rs buffer_format): not this reader's
-    if d.first() != Some(&0x47) { return None; }
+    use std::io::Read;
+    let mut f = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(path).ok()?);
+    let mut pk = [0u8; 188];
     let pts_of = |p: &[u8]| -> u64 {
         (((p[0] as u64 >> 1) & 7) << 30) | ((p[1] as u64) << 22) | (((p[2] as u64) >> 1) << 15) | ((p[3] as u64) << 7) | ((p[4] as u64) >> 1)
     };
@@ -35,10 +37,15 @@ fn ts_video_timing(path: &std::path::Path) -> Option<(f64, f64, usize, usize)> {
     let mut vpts: Vec<u64> = Vec::new();
     // where the second picture starts (the first one is whole by then), and the earliest sound with its place
     let (mut vsecond, mut sound) = (None, (u64::MAX, 0usize));
-    let mut i = 0;
-    while i + 188 <= d.len() {
-        let pk = &d[i..i + 188];
+    let mut i = 0usize; // bytes read so far = where the next packet starts
+    let mut first = true;
+    while f.read_exact(&mut pk).is_ok() {
         i += 188;
+        if first {
+            first = false;
+            // an AV1 piece is Matroska inside (capture.rs buffer_format): not this reader's
+            if pk[0] != 0x47 { return None; }
+        }
         if pk[0] != 0x47 || pk[1] & 0x40 == 0 { continue; } // only packets that start a PES
         let afc = (pk[3] >> 4) & 3;
         if afc & 1 == 0 { continue; }
@@ -66,6 +73,38 @@ fn ts_video_timing(path: &std::path::Path) -> Option<(f64, f64, usize, usize)> {
     let frame = deltas[deltas.len() / 2];
     let look = first_look(vmin, sound, vsecond.unwrap_or(0));
     Some(((vmin - smin) as f64 / 90000.0, (vmax - vmin + frame) as f64 / 90000.0, look, vpts.len()))
+}
+
+/// Whether a buffer segment carries any picture: a video PES header (stream id 0xE0..=0xEF) within its first MiB.
+/// 19 Dec 2026: when the encoder stopped sending pictures (the zero-copy pipe blocked) ffmpeg kept writing sound into
+/// one huge segment with a video stream of width 0 and no picture at all; the segment muxer never rotates without
+/// its reference video stream, and every save failed with "[mp4] dimensions not set". Non-TS pieces (AV1 is Matroska)
+/// are left to ffmpeg; only a TS segment that really has no video is rejected.
+pub(super) fn ts_has_video(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut f = std::io::BufReader::with_capacity(64 * 1024, file);
+    let mut pk = [0u8; 188];
+    let mut pos = 0usize;
+    let mut first = true;
+    while pos < 1024 * 1024 && f.read_exact(&mut pk).is_ok() {
+        pos += 188;
+        if first {
+            first = false;
+            if pk[0] != 0x47 { return true; } // an AV1 piece (Matroska): not this reader's
+        }
+        if pk[0] != 0x47 || pk[1] & 0x40 == 0 { continue; }
+        let afc = (pk[3] >> 4) & 3;
+        if afc & 1 == 0 { continue; }
+        let mut o = 4;
+        if afc & 2 != 0 { o += 1 + pk[4] as usize; }
+        if o + 4 > 188 { continue; }
+        let p = &pk[o..];
+        if p[0] == 0 && p[1] == 0 && p[2] == 1 && (0xE0..=0xEF).contains(&p[3]) {
+            return true;
+        }
+    }
+    false
 }
 
 /// ffmpeg's normal look into a piece (bytes). A short one keeps saves fast, see concat_list.
@@ -304,6 +343,19 @@ impl Recorder {
                 }
             }
         }
+        // 19 Dec 2026: a segment with no picture at all (ffmpeg kept writing sound while the video pipe was stuck)
+        // can't be saved - "[mp4] dimensions not set" - and it made every save fail. Keep only pieces with picture;
+        // none = the recorder is stuck with no picture, restart it now instead of letting the saves pile up.
+        let before = segs.len();
+        segs.retain(|(_, p)| ts_has_video(p));
+        if segs.len() < before {
+            log_line(&format!("save: {} of {before} buffer segment(s) have no picture - left out", before - segs.len()));
+        }
+        if segs.is_empty() {
+            log_line("save: no picture in the replay buffer - the recorder is stuck, restarting it");
+            RESTART_REC.store(true, Ordering::Relaxed);
+            return Err("The recorder had no picture to save - it is restarting now. Try again in a few seconds".into());
+        }
         let ends: Vec<f64> = segs.iter().map(|(t, _)| t.duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())).collect();
         let (need, covered) = pieces_for(&ends, seconds);
         let start = segs.len().saturating_sub(need);
@@ -477,8 +529,9 @@ impl Recorder {
         // exact "duration" joins) are what keep 120/144 fps clips from freezing at joins - but an ffmpeg that chokes on
         // them must never cost the clip. Still failing = once more with only "file" lines (how every save worked before
         // 2.0.6) and nothing mixed in: a clip that may stutter at a join beats no clip.
+        // "dimensions not set": the pieces have no usable picture (0x0 video stream) - a plain list can't help
         let plain = concat_list_plain(&paths);
-        if !ok && plain != body && fs::write(&list, &plain).is_ok() {
+        if !ok && plain != body && !msg.contains("dimensions not set") && fs::write(&list, &plain).is_ok() {
             let st = run(&[], &[], None).map_err(err)?;
             let m2 = String::from_utf8_lossy(&st.stderr).to_string();
             ok = st.status.success();
@@ -725,6 +778,93 @@ mod join_step_tests {
             let _ = fs::remove_dir_all(&dir);
             assert!(steps.contains(" 0 long steps, 0 short"), "{fps} fps, {ahead} ahead: {steps}");
         }
+    }
+}
+
+#[cfg(test)]
+mod picture_piece_tests {
+    use super::{ts_has_video, ts_video_timing, LOOK};
+
+    /// One 188-byte MPEG-TS packet starting a PES with stream id `sid` and PTS `pts` (90 kHz).
+    fn ts_pes(sid: u8, pts: u64) -> [u8; 188] {
+        let mut p = [0xFFu8; 188];
+        p[0] = 0x47;
+        p[1] = 0x40; // payload unit start = a PES starts here
+        p[3] = 0x10; // payload only
+        let o = 4;
+        p[o] = 0; p[o + 1] = 0; p[o + 2] = 1; p[o + 3] = sid;
+        p[o + 6] = 0x80; // '10' marker
+        p[o + 7] = 0x80; // PTS present
+        p[o + 8] = 5;    // PES header data length
+        p[o + 9] = 0x20 | ((((pts >> 30) & 7) as u8) << 1) | 1;
+        p[o + 10] = ((pts >> 22) & 0xFF) as u8;
+        p[o + 11] = ((((pts >> 15) & 0x7F) as u8) << 1) | 1;
+        p[o + 12] = ((pts >> 7) & 0xFF) as u8;
+        p[o + 13] = (((pts & 0x7F) as u8) << 1) | 1;
+        p
+    }
+
+    fn temp_file(name: &str, data: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("echo-picture-{}-{name}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("piece.ts");
+        std::fs::write(&p, data).unwrap();
+        p
+    }
+
+    #[test]
+    fn only_a_ts_piece_with_a_video_pes_has_picture() {
+        // sound only: the stuck recorder's segment (s302m = 0xBD), no video PES at all
+        let mut sound = Vec::new();
+        for k in 0..5u64 { sound.extend_from_slice(&ts_pes(0xBD, 9000 + k * 1920)); }
+        let sound = temp_file("sound", &sound);
+        assert!(!ts_has_video(&sound), "an audio-only piece must be left out");
+        assert_eq!(ts_video_timing(&sound), None);
+        // a video PES (0xE0) between the sound packets
+        let mut mixed = Vec::new();
+        mixed.extend_from_slice(&ts_pes(0xBD, 9000));
+        mixed.extend_from_slice(&ts_pes(0xE0, 18000));
+        let mixed = temp_file("mixed", &mixed);
+        assert!(ts_has_video(&mixed));
+        assert!(ts_video_timing(&mixed).is_none(), "one frame is not enough timing");
+        // empty, and a non-TS piece (AV1 is Matroska inside) left to ffmpeg
+        let empty = temp_file("empty", &[]);
+        assert!(!ts_has_video(&empty));
+        let mut mkv = vec![0u8; 376];
+        mkv[0..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+        let mkv = temp_file("mkv", &mkv);
+        assert!(ts_has_video(&mkv));
+        assert_eq!(ts_video_timing(&mkv), None);
+        for p in [sound, mixed, empty, mkv] {
+            if let Some(dir) = p.parent() { let _ = std::fs::remove_dir_all(dir); }
+        }
+    }
+
+    #[test]
+    fn video_timing_is_read_packet_by_packet() {
+        // sound at 0.1 s, then three pictures 1/60 s apart (0.2, 0.2167, 0.2333 s)
+        let mut d = Vec::new();
+        d.extend_from_slice(&ts_pes(0xBD, 9000));
+        for pts in [18000u64, 19500, 21000] { d.extend_from_slice(&ts_pes(0xE0, pts)); }
+        let p = temp_file("timing", &d);
+        let (lead, vdur, look, frames) = ts_video_timing(&p).expect("timing");
+        assert!((lead - 0.1).abs() < 1e-9, "{lead}");
+        assert!((vdur - 0.05).abs() < 1e-9, "{vdur}");
+        // the second picture starts after packet 3 (3 * 188); the sound's first packet is packet 1 (188)
+        assert_eq!(look, 3 * 188 + LOOK);
+        assert_eq!(frames, 3);
+        if let Some(dir) = p.parent() { let _ = std::fs::remove_dir_all(dir); }
+        // the same timing far into a piece (past the reader's buffer): offsets must still be the file's byte offsets
+        let mut d = Vec::new();
+        for _ in 0..2000 { d.extend_from_slice(&ts_pes(0xBD, 9000)); }
+        for pts in [18000u64, 19500, 21000] { d.extend_from_slice(&ts_pes(0xE0, pts)); }
+        let p = temp_file("timing-long", &d);
+        let (lead, vdur, look, frames) = ts_video_timing(&p).expect("timing");
+        assert!((lead - 0.1).abs() < 1e-9, "{lead}");
+        assert!((vdur - 0.05).abs() < 1e-9, "{vdur}");
+        assert_eq!(look, 2002 * 188 + LOOK);
+        assert_eq!(frames, 3);
+        if let Some(dir) = p.parent() { let _ = std::fs::remove_dir_all(dir); }
     }
 }
 

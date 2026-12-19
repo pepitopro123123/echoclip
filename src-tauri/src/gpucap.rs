@@ -63,6 +63,10 @@ pub static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// every frame while it catches up).
 pub static LOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static LATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// unix ms of the last video packet handed to ffmpeg (0 = not running). Set when ffmpeg connects and after every
+/// frame written to its pipe: a write that never returns means ffmpeg stopped taking the picture while the sound
+/// still flows (19 Dec 2026: one 5 GB audio-only segment, every save failed with "dimensions not set").
+pub static VIDEO_WROTE_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn e<E: std::fmt::Display>(ctx: &'static str) -> impl FnOnce(E) -> String {
     move |err| format!("{ctx}: {err}")
@@ -1868,6 +1872,7 @@ fn encode(cap: &mut impl FrameSrc, pool: usize, pipe: HANDLE, stop: &AtomicBool,
         }
     }
     log("gpu: ffmpeg connected, encoding");
+    VIDEO_WROTE_AT.store(crate::recorder::now_ms(), Ordering::Relaxed);
     let mut fp = crate::framepipe::FramePipe::new(o.timed, &o.codec, cap.out_w(), cap.out_h());
     if !fp.start(|b| write_all(pipe, b)) { return Ok(()); }
     crate::encwatch::start(log);
@@ -1968,9 +1973,12 @@ fn encode(cap: &mut impl FrameSrc, pool: usize, pipe: HANDLE, stop: &AtomicBool,
                 // the sound counts from this moment (ffmpeg starts the picture's clock here)
                 crate::recorder::FIRST_PICTURE.lock().unwrap().get_or_insert_with(Instant::now);
             }
-            if !out.is_empty() && !crate::encsteps::time(Step::Write, || fp.packet(time, &out, log, |b| write_all(pipe, b))) {
-                if !stop.load(Ordering::Relaxed) { log(&format!("gpu: ffmpeg stopped reading after {n} frames ({} KB sent)", sent / 1024)); }
-                break; // ffmpeg exited
+            if !out.is_empty() {
+                if !crate::encsteps::time(Step::Write, || fp.packet(time, &out, log, |b| write_all(pipe, b))) {
+                    if !stop.load(Ordering::Relaxed) { log(&format!("gpu: ffmpeg stopped reading after {n} frames ({} KB sent)", sent / 1024)); }
+                    break; // ffmpeg exited
+                }
+                VIDEO_WROTE_AT.store(crate::recorder::now_ms(), Ordering::Relaxed);
             }
             sent += out.len() as u64;
         }
@@ -2082,6 +2090,7 @@ fn raw_frames(cap: &mut Capture, ctx: &ID3D11DeviceContext, back: &mut ReadBack,
             }
         }
     }
+    VIDEO_WROTE_AT.store(crate::recorder::now_ms(), Ordering::Relaxed);
     let frame = Duration::from_secs_f64(1.0 / fps as f64);
     let start = Instant::now();
     let mut n: u64 = 0;
@@ -2112,6 +2121,7 @@ fn raw_frames(cap: &mut Capture, ctx: &ID3D11DeviceContext, back: &mut ReadBack,
         if !ok {
             break; // ffmpeg exited
         }
+        VIDEO_WROTE_AT.store(crate::recorder::now_ms(), Ordering::Relaxed);
         n += 1;
     }
     Ok(())

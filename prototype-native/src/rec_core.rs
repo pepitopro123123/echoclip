@@ -913,7 +913,7 @@ fn register_hotkeys(cfg: &Settings) {
     // "Echo Clip It" (18 Dec 2026): listens (with its own raw mic capture, voicecmd.rs) while the switch is on, even
     // if the mic isn't recorded in clips (muted, push-to-talk, 0 volume or off under Audio); downloads the model when
     // first needed
-    echo_core::voicecmd::configure(cfg.voice_clip, &cfg.mic_device);
+    echo_core::voicecmd::configure(cfg.voice_clip, &cfg.mic_device, &crate::i18n::current());
 }
 fn start_hotkeys() {
     // 18 Dec 2026: "Echo clip it" / "Echo clip that" saves a clip like the first clip key (voicecmd.rs)

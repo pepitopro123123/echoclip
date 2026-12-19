@@ -185,6 +185,9 @@ pub fn set_lang(want: &str) -> String {
     let used = if t.exact.is_empty() && t.templates.is_empty() { "en".to_string() } else { code };
     t.code = used.clone();
     *table() = t;
+    // Echo Clip It follows the UI language: its speech model (tiny.en-q8_0 for English, base-q8_0 for the other
+    // 20) and its localized command phrase (voicecmd.rs)
+    echo_core::voicecmd::set_lang(&used);
     used
 }
 

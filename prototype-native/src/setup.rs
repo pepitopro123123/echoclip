@@ -641,11 +641,14 @@ fn voice_test(store: &Rc<RefCell<Store>>, r: &Refresh) {
     });
 }
 
-/// worker: whisper + tiny.en-q8_0 (downloaded the first time), then up to 5 s to hear one phrase. `mic` is the
-/// microphone picked in Settings ("" = system default), the same one the recorder would use.
+/// worker: whisper + the model for the UI language (tiny.en-q8_0 for English, base-q8_0 for the other 20:
+/// downloaded the first time), then up to 5 s to hear one phrase. `mic` is the microphone picked in Settings
+/// ("" = system default), the same one the recorder would use.
 fn voice_test_run(mic: &str) -> Result<String, String> {
-    if !echo_core::recorder::voice_ready() {
-        echo_core::recorder::voice_prepare()?;
+    let lang = crate::i18n::current();
+    echo_core::voicecmd::set_lang(&lang);
+    if !echo_core::recorder::voice_ready(&lang) {
+        echo_core::recorder::voice_prepare(&lang)?;
     }
     if !echo_core::voicecmd::test_start(5, mic) {
         return Err("speech recognition isn't ready".into());
@@ -676,9 +679,10 @@ fn voice_listening() {
 /// the test's answer on the UI thread
 fn voice_done(res: Result<String, String>) {
     let Some(store) = STORE.with(|s| s.borrow().clone()) else { return };
+    let lang = crate::i18n::current();
     store.borrow_mut().voice_test = match res {
         Ok(text) if text.trim().is_empty() => "× Heard nothing - is the mic muted, or too quiet?".to_string(),
-        Ok(text) if echo_core::voicecmd::is_clip_command(&text) => format!("✓ Heard \"{}\" - Echo Clip It works.", text.trim()),
+        Ok(text) if echo_core::voicecmd::is_clip_command(&text, &lang) => format!("✓ Heard \"{}\" - Echo Clip It works.", text.trim()),
         Ok(text) => format!("× Heard \"{}\" - not the command. Try \"Echo clip it\".", text.trim()),
         Err(e) => format!("× Couldn't test Echo Clip It: {}", e.chars().take(140).collect::<String>()),
     };

@@ -129,6 +129,17 @@ pub fn wait_for_old() {
     }
 }
 
+/// `schtasks` in a command that never opens a console window: it is a console program, and called from this GUI app
+/// (every start and after the automatic restart) Windows showed a cmd window for a moment (19 Dec 2026).
+#[cfg(windows)]
+fn schtasks(args: &[&str]) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = std::process::Command::new("schtasks");
+    c.args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
 /// After the settings changed: start again with admin rights when asked and not there yet, and keep the task in step
 /// with the two switches. Returns true when the Run entry should be off (the task starts Echo).
 #[cfg(windows)]
@@ -172,8 +183,8 @@ pub fn apply(on: bool, with_windows: bool) -> bool {
         let args = task_args(&exe, want);
         // removing an admin task needs admin rights too: then Windows asks
         let ok = if admin || want {
-            std::process::Command::new("schtasks").args(&args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-                .status().is_ok_and(|s| s.success())
+            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+            schtasks(&a).status().is_ok_and(|s| s.success())
         } else {
             task_exists() && run_elevated("schtasks", &format!("/Delete /TN \"{TASK}\" /F"), true) == Some(0)
         };
@@ -187,8 +198,7 @@ pub fn apply(on: bool, with_windows: bool) -> bool {
 
 #[cfg(windows)]
 fn task_exists() -> bool {
-    std::process::Command::new("schtasks").args(["/Query", "/TN", TASK]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .status().is_ok_and(|s| s.success())
+    schtasks(&["/Query", "/TN", TASK]).status().is_ok_and(|s| s.success())
 }
 
 #[cfg(test)]

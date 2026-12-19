@@ -457,6 +457,8 @@ impl Recorder {
         // recorder restarts (device changed, unhealthy, settings) keep writing to the same log, so the reason
         // for a restart isn't pushed out of it
         AUDIO_WROTE_AT.store(0, Ordering::Relaxed);
+        #[cfg(windows)]
+        crate::gpucap::VIDEO_WROTE_AT.store(0, Ordering::Relaxed);
         let _ = super::sounddrop::take_sound_dropped(); // the old writer's last drop is no reason to restart the new one
         static ROTATED: AtomicBool = AtomicBool::new(false);
         // (or when it grew past 5 MB, Echo running for weeks)
@@ -865,6 +867,15 @@ impl Recorder {
         let wrote = AUDIO_WROTE_AT.load(Ordering::Relaxed);
         if wrote > 0 && now_ms().saturating_sub(wrote) > 15_000 {
             return Some(format!("ffmpeg stopped taking audio {} s ago", now_ms().saturating_sub(wrote) / 1000));
+        }
+        // 19 Dec 2026: the sound kept flowing while the picture's pipe write was stuck for 47 min - one audio-only
+        // segment grew to 5 GB and every save failed ("dimensions not set"). No frame written for 15 s = restart.
+        #[cfg(windows)]
+        {
+            let wrote = crate::gpucap::VIDEO_WROTE_AT.load(Ordering::Relaxed);
+            if wrote > 0 && now_ms().saturating_sub(wrote) > 15_000 {
+                return Some(format!("no picture reached ffmpeg for {} s (ffmpeg stopped taking the video)", now_ms().saturating_sub(wrote) / 1000));
+            }
         }
         if super::sounddrop::take_sound_dropped() {
             return Some("ffmpeg didn't take the sound for over 8 s - some was dropped, a restart puts it back in step with the picture".into());

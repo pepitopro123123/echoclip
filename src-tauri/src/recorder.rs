@@ -848,7 +848,7 @@ pub static REC_MODE: AtomicBool = AtomicBool::new(false);
 /// unix ms of the audio thread's last finished write to ffmpeg (0 = not running). A write that never
 /// returns = ffmpeg stopped reading our audio (then every clip is silent / unsaveable).
 static AUDIO_WROTE_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 static REC_STARTED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
