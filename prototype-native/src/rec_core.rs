@@ -5,7 +5,7 @@
 //! start/stop, the 3-second watch loop (pause rules, game window, self-healing), save / long recording / screenshot /
 //! bookmark / mic mute, hotkeys + controller, settings.json changes, cleanup + shrink loops, cloud sync timer, status
 //! for the header. Background threads never touch the UI: they push Ev into a queue the UI timer drains.
-use echo_core::recorder::{self, Recorder, Sound};
+use echo_core::recorder::{self, Bookmark, Recorder, Sound};
 use echo_core::settings::Settings;
 use slint::ComponentHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -130,8 +130,8 @@ pub fn fps_test(say: impl Fn(String)) -> Result<String, String> {
     Ok(r)
 }
 
-/// bookmark hotkey presses (unix seconds), kept until they fall out of the buffer
-static MARKS: Mutex<Vec<f64>> = Mutex::new(Vec::new());
+/// bookmark hotkey presses and auto-clip marks (unix seconds), kept until they fall out of the buffer
+static MARKS: Mutex<Vec<Bookmark>> = Mutex::new(Vec::new());
 static EVENTS: Mutex<Vec<Ev>> = Mutex::new(Vec::new());
 /// hotkey ids beyond seconds (same as Echo's main.rs)
 const BOOKMARK: u32 = u32::MAX;
@@ -971,7 +971,7 @@ pub fn do_save(seconds: Option<u32>) -> Result<String, String> {
             let dur = rec.thumb(p).map(|t| t.duration).unwrap_or(secs as f64);
             let start = pressed - dur;
             *OWN.lock().unwrap_or_else(|e| e.into_inner()) = (start, pressed);
-            let marks: Vec<f64> = MARKS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|t| **t >= start && **t <= pressed).map(|t| ((t - start) * 100.0).round() / 100.0).collect();
+            let marks: Vec<Bookmark> = MARKS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|b| b.t >= start && b.t <= pressed).map(|b| Bookmark { t: ((b.t - start) * 100.0).round() / 100.0, k: b.k.clone(), l: b.l.clone() }).collect();
             if !marks.is_empty() {
                 rec.write_marks(p, &marks);
             }
@@ -1000,35 +1000,36 @@ pub fn do_save(seconds: Option<u32>) -> Result<String, String> {
 }
 
 /// Nothing is recorded: no clip can be made of this moment. A running Record gets the moment as a bookmark too.
-fn auto_ready(rec: &Recorder, marks: &[f64]) -> bool {
-    for t in marks { let _ = rec.session_mark(*t); }
+fn auto_ready(rec: &Recorder, marks: &[Bookmark]) -> bool {
+    for b in marks { let _ = rec.session_mark(b); }
     rec.pause_reason().is_empty() && rec.is_recording()
 }
 
-/// Auto-clips, "Only mark it": yellow markers on the next clip or recording.
-pub fn auto_mark(label: &str, marks: &[f64], popup: bool) {
+/// Auto-clips, "Only mark it": markers on the next clip or recording. Each mark carries its event kind and label.
+pub fn auto_mark(label: &str, marks: &[Bookmark], popup: bool) {
     let Some(rec) = rec_for_recording() else { return };
     if auto_ready(rec, marks) { add_marks(rec, marks); }
     recorder::play_sound(Sound::Auto, &rec.settings(), false);
     if popup { toast("Marked", label, true); }
 }
 
-fn add_marks(rec: &Recorder, marks: &[f64]) {
+fn add_marks(rec: &Recorder, marks: &[Bookmark]) {
     let keep = rec.settings().buffer_seconds() as f64 + 30.0;
     let now = now_secs();
     let mut m = MARKS.lock().unwrap_or_else(|e| e.into_inner());
-    m.retain(|t| now - *t < keep);
+    m.retain(|b| now - b.t < keep);
     m.extend_from_slice(marks);
-    m.sort_by(f64::total_cmp);
+    m.sort_by(|a, b| a.t.total_cmp(&b.t));
 }
 
 /// Auto-clips: the moment becomes a clip of its own. The buffer stays as it is, "Start fresh after each clip" too: the
 /// player's own key must still have everything.
 pub fn auto_save(mo: &crate::autoclip::Moment, before: f64, tag: bool, popup: bool) {
     let Some(rec) = rec_for_recording() else { return };
-    if !auto_ready(rec, &mo.marks) { return; }
+    let bms = mo.bookmarks();
+    if !auto_ready(rec, &bms) { return; }
     let cfg = rec.settings();
-    add_marks(rec, &mo.marks);
+    add_marks(rec, &bms);
     let pressed = now_secs();
     let secs = mo.seconds(pressed, before, cfg.buffer_seconds());
     let id = SAVE_ID.fetch_add(1, Ordering::Relaxed);
@@ -1038,7 +1039,7 @@ pub fn auto_save(mo: &crate::autoclip::Moment, before: f64, tag: bool, popup: bo
         Ok(p) => {
             let dur = rec.thumb(p).map(|t| t.duration).unwrap_or(secs as f64);
             let start = pressed - dur;
-            let marks: Vec<f64> = mo.marks.iter().filter(|t| **t >= start && **t <= pressed).map(|t| ((t - start) * 100.0).round() / 100.0).collect();
+            let marks: Vec<Bookmark> = bms.iter().filter(|b| b.t >= start && b.t <= pressed).map(|b| Bookmark { t: ((b.t - start) * 100.0).round() / 100.0, k: b.k.clone(), l: b.l.clone() }).collect();
             if !marks.is_empty() { rec.write_marks(p, &marks); }
             let name = std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let (game, icon) = recorder::toast_game(&name);
@@ -1084,14 +1085,15 @@ fn do_bookmark() {
     let cfg = rec.settings();
     let now = now_secs();
     let keep = cfg.buffer_seconds() as f64 + 30.0;
+    let bm = Bookmark::plain(now);
     let n = {
         let mut m = MARKS.lock().unwrap_or_else(|e| e.into_inner());
-        m.retain(|t| now - *t < keep);
-        m.push(now);
+        m.retain(|b| now - b.t < keep);
+        m.push(bm.clone());
         m.len()
     };
     recorder::play_sound(Sound::Mark, &cfg, false);
-    match rec.session_mark(now) {
+    match rec.session_mark(&bm) {
         Some(n) => toast("Bookmarked", &format!("{n} in the recording · shows when you save it"), true),
         None => toast("Bookmarked", &format!("{n} in the buffer · shows on the next saved clip"), true),
     }

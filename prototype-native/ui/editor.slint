@@ -2,7 +2,7 @@
 // hit testing; this file only draws, following Echo's CSS (.ebar, .etools/.tgrp/.tb, .etl/.eruler/.etrack/.eseg/
 // .etb, .einsp). The video itself is mpv's (Windows: its own window at the stage rectangle); texts, captions,
 // boxes, selection handles, gaps and fades over it are an ASS overlay drawn by mpv.
-import { T, Ic, Icon, TipArea, Btn, Kbd, HoverC, SSwitch } from "theme.slint";
+import { T, Ic, Icon, TipArea, Btn, Kbd, HoverC, SSwitch, Mark, MarkBadge } from "theme.slint";
 import { Play } from "player.slint";
 import { Over, OverStill } from "over.slint"; // menus over the video, clicks that go on
 import { Tr } from "i18n.slint"; // app languages (src/i18n.rs)
@@ -91,7 +91,7 @@ export global Ed {
     in-out property <[EdSeg]> segs;
     in-out property <[EdTxt]> texts;
     in-out property <[EdTick]> ticks;
-    in-out property <[float]> marks;       // Echo's bookmarks on the ruler (output seconds)
+    in-out property <[Mark]> marks;         // Echo's bookmarks + auto-clip marks on the ruler (output seconds, kind, label)
     in-out property <int> lanes: 1;         // text lanes
     in-out property <[EdAud]> auds;         // separated audio (U)
     in-out property <int> aud-rows;         // audio rows (one per source track; 0 = no Audio track)
@@ -1591,19 +1591,33 @@ export component EditorView inherits Rectangle {
                 color: T.dim;
             }
         }
-        // bookmarks (yellow triangles on the ruler, like Echo's)
-        for m in Ed.marks: Path {
-            x: root.lp + m * tl.pps * 1px - tl.sx - 6px;
+        // marks: plain bookmarks as yellow triangles (like Echo's), auto-clip events as a coloured badge with their icon
+        for i in Ed.marks.length: Rectangle {
+            property <length> cx: root.lp + Ed.marks[i].t * tl.pps * 1px - tl.sx;
+            x: self.cx - 9px;
             y: 0;
-            width: 12px;
-            height: 8px;
-            visible: self.x > root.lp - 12px && self.x < tl.width + 12px;
-            viewbox-width: 12;
-            viewbox-height: 8;
-            commands: "M0 0 L12 0 L6 8 Z";
-            fill: #ffd84d;
-            stroke: #00000088;
-            stroke-width: 1phx;
+            width: 18px;
+            height: 26px;
+            background: transparent;
+            visible: self.cx > root.lp - 12px && self.cx < tl.width + 12px;
+            if Ed.marks[i].k == "": Path {
+                x: 3px;
+                y: 0;
+                width: 12px;
+                height: 8px;
+                viewbox-width: 12;
+                viewbox-height: 8;
+                commands: "M0 0 L12 0 L6 8 Z";
+                fill: #ffd84d;
+                stroke: #00000088;
+                stroke-width: 1phx;
+            }
+            if Ed.marks[i].k != "": MarkBadge {
+                x: 2px;
+                y: (parent.height - self.height) / 2;
+                size: 14px;
+                kind: Ed.marks[i].k;
+            }
         }
         // track backgrounds (Echo's .etrack:not(.ov) { background:#ffffff05 })
         Rectangle { x: root.lp; y: tl.vy; height: 64px; background: #ffffff05; }

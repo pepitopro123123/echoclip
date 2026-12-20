@@ -52,41 +52,42 @@ pub fn reset(m: Option<&crate::mpv::Mpv>) {
     }
 }
 
-/// Echo's bookmarks for a clip (seconds), from the bookmark hotkey (rec_core writes them on save)
-pub fn marks(path: &std::path::Path, thumbs: &std::path::Path) -> Vec<f32> {
+/// Echo's marks for a clip: (seconds, kind, label), from the bookmark hotkey / auto-clips (rec_core writes them on save)
+fn marks_raw(path: &std::path::Path, thumbs: &std::path::Path) -> Vec<(f64, String, String)> {
     let Some(stem) = path.file_stem() else { return vec![] };
-    std::fs::read_to_string(thumbs.join(format!("{}.marks.json", stem.to_string_lossy())))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<f64>>(&s).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|t| t as f32)
-        .collect()
+    let text = std::fs::read_to_string(thumbs.join(format!("{}.marks.json", stem.to_string_lossy()))).unwrap_or_default();
+    echo_core::recorder::Bookmark::parse_list(&text).into_iter().map(|b| (b.t, b.k, b.l)).collect()
+}
+
+/// Echo's bookmarks for the player (plain ones and auto-clip event marks with their icon kind and label)
+pub fn marks(path: &std::path::Path, thumbs: &std::path::Path) -> Vec<crate::Mark> {
+    marks_raw(path, thumbs).into_iter().map(|(t, k, l)| crate::Mark { t: t as f32, k: k.into(), l: l.into() }).collect()
 }
 
 thread_local! {
-    /// editor: (clip, its bookmarks in source seconds) + the last output positions sent
-    static ED_MARKS: std::cell::RefCell<(std::path::PathBuf, Vec<f32>, Vec<f32>)> = std::cell::RefCell::new(Default::default());
+    /// editor: (clip, its marks in source seconds with kind/label, the last output marks sent)
+    static ED_MARKS: std::cell::RefCell<(std::path::PathBuf, Vec<(f64, String, String)>, Vec<(f32, String, String)>)> = std::cell::RefCell::new(Default::default());
 }
-/// Editor ruler: the clip's bookmarks mapped through the pieces (source time -> output time; other files / freeze skip).
+/// Editor ruler: the clip's marks mapped through the pieces (source time -> output time; other files / freeze skip).
 pub fn ed_marks(g: &crate::Ed, e: &crate::editor::Editor) {
     ED_MARKS.with(|c| {
         let mut c = c.borrow_mut();
         if c.0 != e.clip {
             let thumbs = crate::library::find_clips_dir().join(".thumbs");
-            *c = (e.clip.clone(), marks(&e.clip, &thumbs), vec![]);
+            *c = (e.clip.clone(), marks_raw(&e.clip, &thumbs), vec![]);
         }
-        let mut out = vec![];
-        for &m in &c.1 {
-            let m = m as f64;
+        let mut out: Vec<(f32, String, String)> = vec![];
+        for (t, k, l) in &c.1 {
+            let m = *t;
             for s in &e.p.segs {
                 if s.src().is_none() && !s.freeze() && m >= s.start && m < s.end {
-                    out.push((s.at + (m - s.start) / s.speed.max(0.05)) as f32);
+                    out.push(((s.at + (m - s.start) / s.speed.max(0.05)) as f32, k.clone(), l.clone()));
                 }
             }
         }
         if out != c.2 {
-            g.set_marks(slint::ModelRc::new(slint::VecModel::from(out.clone())));
+            let marks: Vec<crate::Mark> = out.iter().map(|(t, k, l)| crate::Mark { t: *t, k: k.clone().into(), l: l.clone().into() }).collect();
+            g.set_marks(slint::ModelRc::new(slint::VecModel::from(marks)));
             c.2 = out;
         }
     });

@@ -656,7 +656,8 @@ fn round_hits(round: &Round) -> Vec<Hit> {
             EventType::Kill
                 if update.username.as_deref() == Some(me.as_str()) && update.target.as_deref() != Some(me.as_str()) =>
             {
-                hits.push(Hit { key: "auto_r6_kill", label: "Kill".into(), rank: 3, from: time, at: time, wait: 8.0 });
+                let (label, rank) = if update.headshot { ("Headshot", 4) } else { ("Kill", 3) };
+                hits.push(Hit { key: "auto_r6_kill", label: label.into(), rank, from: time, at: time, wait: 8.0 });
             }
             EventType::Kill if update.target.as_deref() == Some(me.as_str()) => {
                 hits.push(Hit { key: "auto_r6_death", label: "Death".into(), rank: 1, from: time, at: time, wait: 8.0 });
@@ -1070,13 +1071,13 @@ mod tests {
         // clock 44 after plant -> a + 80; clock 30 after plant -> a + 80 + 14 = a + 94.
         // Enemy -> Me at clock 30 is the same kill feed entry as at clock 120 and is dropped; Me -> Me counts as a death.
         let expected = [
-            ("auto_r6_kill", "Kill", 3, a + 60.0),
+            ("auto_r6_kill", "Headshot", 4, a + 60.0),
             ("auto_r6_death", "Death", 1, a + 60.0),
-            ("auto_r6_kill", "Kill", 3, a + 60.0),
+            ("auto_r6_kill", "Headshot", 4, a + 60.0),
             ("auto_r6_kill", "Kill", 3, a + 80.0),
             ("auto_r6_kill", "Kill", 3, a + 80.0),
             ("auto_r6_death", "Death", 1, a + 94.0),
-            ("auto_r6_kill", "Kill", 3, a + 94.0),
+            ("auto_r6_kill", "Headshot", 4, a + 94.0),
             ("auto_r6_death", "Death", 1, a + 94.0),
         ];
         assert_eq!(hits.len(), expected.len());

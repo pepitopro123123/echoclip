@@ -459,10 +459,15 @@ pub(super) fn write_info(dir: &Path, started: u64) {
     let _ = fs::write(dir.join(INFO), format!("{started}\n"));
 }
 
-pub(super) fn add_mark(dir: &Path, at: f64) {
+pub(super) fn add_mark(dir: &Path, mark: &Bookmark) {
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(dir.join(MARKS)) {
-        let _ = f.write_all(format!("{at:.3}\n").as_bytes());
+        let _ = f.write_all(format!("{}\n", mark.to_line()).as_bytes());
     }
+}
+
+/// a Record's marks.txt lines: plain numbers (older recordings) or typed JSON marks
+fn read_marks(p: &Path) -> Vec<Bookmark> {
+    fs::read_to_string(p).unwrap_or_default().lines().filter_map(Bookmark::from_line).collect()
 }
 
 /// when each kept piece was finished (pieces left out by `Feed::restart` aren't in it)
@@ -611,7 +616,7 @@ impl Recorder {
                     let out = out.to_string_lossy().to_string();
                     log_line(&format!("session: a Record cut off at {} saved after the restart -> {out}", when.format("%Y-%m-%d %H:%M")));
                     let _ = self.thumb(&out);
-                    let marks = mark_times(&ends, &read_nums(&d.join(MARKS)));
+                    let marks = mark_times_of(&ends, &read_marks(&d.join(MARKS)));
                     if !marks.is_empty() {
                         self.write_marks(&out, &marks);
                     }

@@ -456,7 +456,11 @@ impl Parser {
             return None;
         }
         self.kills.push((target, kill_time));
-        Some(Hit { key: "auto_rust_kill", label: "Kill".into(), rank: 3, from: kill_time, at: kill_time, wait: 8.0 })
+        // area: the normal dump has time attacker target weapon ammo area..., the short form (target as "player <id>")
+        // has the area later. A hit to the head is marked as a headshot.
+        let area = if cols[3] == "player" { cols.get(7).copied().unwrap_or("") } else { cols.get(5).copied().unwrap_or("") };
+        let (label, rank) = if area.eq_ignore_ascii_case("head") { ("Headshot", 4) } else { ("Kill", 3) };
+        Some(Hit { key: "auto_rust_kill", label: label.into(), rank, from: kill_time, at: kill_time, wait: 8.0 })
     }
 }
 
@@ -610,6 +614,25 @@ mod tests {
         let h = q.feed(row).unwrap();
         assert_eq!((h.key, h.label.as_str(), h.rank), ("auto_rust_kill", "Kill", 3));
         assert!(h.at >= before - 3.5 - 0.01 && h.at <= now_secs() - 3.5 + 0.01);
+    }
+
+    #[test]
+    fn combat_rows_mark_headshots() {
+        let mut p = Parser::default();
+        assert!(p.feed("2026-05-18T21:29:29.994Z|0xad1c|time 21:29:29 attacker you").is_none());
+        // the real dump layout: time attacker target weapon ammo area distance old_hp new_hp info hits ...
+        let head = "7.50s you player_76561198099999999 bow_hunting.entity arrow_wooden head 30.8m 60.2 25.8 killed 0 1.00 0.62s 0.00m 113";
+        let h = p.feed(head).unwrap();
+        assert_eq!((h.key, h.label.as_str(), h.rank, h.at), ("auto_rust_kill", "Headshot", 4, ts() - 7.5));
+        let leg = "8.50s you player_76561198088888888 bow_hunting.entity arrow_wooden leg 30.8m 60.2 25.8 killed 0 1.00 0.62s 0.00m 113";
+        let h = p.feed(leg).unwrap();
+        assert_eq!((h.key, h.label.as_str(), h.rank, h.at), ("auto_rust_kill", "Kill", 3, ts() - 8.5));
+        // a headshot that only wounded (not killed) is no kill
+        assert!(p.feed("9.00s you player_76561198077777777 bow_hunting.entity arrow_wooden head 30.8m 60.2 25.8 wounded 0 1.00 0.62s 0.00m 113").is_none());
+        // short form (cols[3] == "player", id in cols[4]): the area is cols[7]
+        let short = "1.00s you hits player 76561198066666666 killed x head b c d e f g";
+        let h = p.feed(short).unwrap();
+        assert_eq!((h.key, h.label.as_str(), h.rank, h.at), ("auto_rust_kill", "Headshot", 4, ts() - 1.0));
     }
 
     #[test]

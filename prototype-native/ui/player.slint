@@ -4,11 +4,12 @@
 // Positions are absolute: Rust needs the exact video rectangle (Windows window mode puts its own video window there)
 // and the seek-preview rectangle (cut out of that window so the preview shows above the video).
 import { Cm, CloudMenuBody } from "cloud.slint";
-import { T, Ic, Icon, TipArea, PopTip, IconBtn, Btn, Kbd, Toast, CopyMenuBody, MenuRow } from "theme.slint";
+import { T, Ic, Icon, Tip, TipArea, PopTip, IconBtn, Btn, Kbd, Toast, CopyMenuBody, MenuRow } from "theme.slint";
 import { OverStill } from "over.slint"; // still picture while a menu covers the video
 import { Focus } from "focus.slint";
 import { PlayGlyph } from "playbadge.slint"; // the play triangle shared with Home
 import { Tr } from "i18n.slint"; // app languages (src/i18n.rs)
+import { Mk, Mark, MarkBadge } from "theme.slint"; // auto-clip marks: icon + colour per event kind
 
 export global Play {
     in-out property <string> title;
@@ -100,11 +101,11 @@ export global Play {
     callback trim-save();
     callback set-volume(float, bool);      // volume 0..1, muted
     callback toggle-full();
-    // wheel zoom + pan (pl_zoom.rs), bookmarks (seconds) from <stem>.marks.json
+    // wheel zoom + pan (pl_zoom.rs), marks (bookmarks + auto-clip event marks) from <stem>.marks.json
     callback zoom(float, float, float);    // +1 in / -1 out, mouse x / y as 0..1 of the video
     callback pan(float, float);
     in-out property <bool> zoomed;
-    in-out property <[float]> marks;
+    in-out property <[Mark]> marks;
     // cloud_live.rs: a cloud-only clip (Title read-only), Echo's #pload overlay while it
     // streams in / downloads, and the #pup / #puplbl upload bar + line while this clip uploads
     in-out property <bool> cloud-only;
@@ -1494,6 +1495,8 @@ export component PlayerView inherits Rectangle {
             clip: true;
             property <string> drag: "";   // "" / "seek" / "t0" / "t1"
             property <float> drag-frac: 0;
+            property <string> tip-mark: "";   // label of the mark under the mouse ("" = none)
+            property <int> tip-idx: -1;
             property <float> hover: clamp(sa.mouse-x / max(1px, self.width), 0, 1);
             // glides between Rust's 250 ms updates (Rust sends the position it expects at the next update)
             property <float> glide: Play.progress;
@@ -1587,18 +1590,43 @@ export component PlayerView inherits Rectangle {
                 width: parent.width * seek.shown;
                 background: T.accent;
             }
-            // bookmarks (Echo's yellow triangles at the top of the bar)
-            for m in Play.marks: Path {
-                x: parent.width * clamp(m / max(0.01, Play.duration), 0, 1) - 6px;
+            // marks: plain bookmarks as yellow triangles, auto-clip events as a coloured badge with their icon
+            for i in Play.marks.length: Rectangle {
+                property <length> cx: parent.width * clamp(Play.marks[i].t / max(0.01, Play.duration), 0, 1);
+                property <bool> near: sa.has-hover && abs(sa.mouse-x - self.cx) < 9px;
+                x: self.cx - 9px;
                 y: 0;
-                width: 12px;
-                height: 8px;
-                viewbox-width: 12;
-                viewbox-height: 8;
-                commands: "M0 0 L12 0 L6 8 Z";
-                fill: #ffd84d;
-                stroke: #00000088;
-                stroke-width: 1phx;
+                width: 18px;
+                height: parent.height;
+                background: transparent;
+                if Play.marks[i].k == "": Path {
+                    x: 3px;
+                    y: 0;
+                    width: 12px;
+                    height: 8px;
+                    viewbox-width: 12;
+                    viewbox-height: 8;
+                    commands: "M0 0 L12 0 L6 8 Z";
+                    fill: #ffd84d;
+                    stroke: #00000088;
+                    stroke-width: 1phx;
+                }
+                if Play.marks[i].k != "": MarkBadge {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    kind: Play.marks[i].k;
+                }
+                changed near => {
+                    if (self.near) {
+                        seek.tip-idx = i;
+                        seek.tip-mark = Play.marks[i].k == "" || Play.marks[i].l == "" ? Tr.t("Bookmark") : Play.marks[i].l;
+                        Tip.on = false;
+                    } else if (seek.tip-idx == i) {
+                        seek.tip-idx = -1;
+                        seek.tip-mark = "";
+                        Tip.on = false;
+                    }
+                }
             }
             // play head
             Rectangle {
@@ -1708,10 +1736,11 @@ export component PlayerView inherits Rectangle {
                     }
                 }
             }
-            // Echo's title on the strip
+            // Echo's title on the strip (or the label of the mark under the mouse)
             TipArea {
-                text: Tr.t("Click to jump · drag the ends to trim");
+                text: seek.tip-mark != "" ? seek.tip-mark : Tr.t("Click to jump · drag the ends to trim");
                 hover: sa.has-hover && !sa.pressed && seek.drag == "";
+                above: true;
             }
             // a small x in the middle of each cut: click = put it back
             for k in floor(Play.cuts.length / 2): Rectangle {
